@@ -250,7 +250,7 @@ Picks a random subset of the lines in a block of text. Same seed and settings al
 
 Loads images from a folder with filtering, stepping, limiting and sorting. Supported file types: png, jpg, jpeg, gif, tiff, tif, webp, bmp. Images are converted to RGB and rotated according to their EXIF orientation.
 
-The order of operations is: find files, filter, sort with `select_sort`, keep every `every_n`th image, apply `limit`, then re-order with `output_sort`.
+The order of operations is: find files, filter, sort with `select_sort`, drop the first `skip_first` images, keep every `every_n`th image from there, apply `limit`, then re-order with `output_sort`.
 
 **Parameters:**
 - `folder` - Root folder to search
@@ -259,9 +259,10 @@ The order of operations is: find files, filter, sort with `select_sort`, keep ev
 - `filter_type` - How `filter` is matched: `contains` (default), `starts with`, `ends with` or `regex`. A regex is searched anywhere in the name, and an invalid pattern matches nothing.
 - `filter_case_sensitive` - Whether the filter match is case sensitive (default off)
 - `filter_include_extension` - ON: match the filter against the full file name including its extension. OFF: match only the name without extension (default).
-- `select_sort` - Order the filtered pool is sorted into before `every_n` and `limit` are applied: name, total pixels, aspect ratio or date modified (each ascending or descending), or `random`
-- `every_n` - Keep every Nth image from the filtered and sorted pool, starting with the first. 1 keeps every image, 2 keeps every other image, and so on.
-- `limit` - Maximum number of images to keep after `every_n` stepping. 0 means no limit.
+- `select_sort` - Order the filtered pool is sorted into before `skip_first`, `every_n` and `limit` are applied: name, total pixels, aspect ratio or date modified (each ascending or descending), or `random`
+- `every_n` - Keep every Nth image from the filtered and sorted pool, starting at position `skip_first` (the first image when `skip_first` is 0). 1 keeps every image, 2 keeps every other image, and so on.
+- `skip_first` - Skip this many images at the start of the filtered pool, in the order set by `select_sort`, before `every_n` stepping begins (default 0). The skip happens in the sorted pool (positions counted from 0), not among the images `every_n` would keep. With `every_n` 5: `skip_first` 0 keeps positions 0, 5, 10, ...; `skip_first` 3 keeps positions 3, 8, 13, ... (positions 0, 1 and 2 are skipped).
+- `limit` - Maximum number of images to keep after `skip_first` and `every_n` are applied. 0 means no limit.
 - `output_sort` - Order applied to the final selection for output. `none` keeps the order from the `every_n` / `limit` step. Other options are the same as `select_sort` plus date created.
 - `seed` - Random seed, used whenever `select_sort` or `output_sort` is `random` (the two shuffles are independent)
 
@@ -357,6 +358,7 @@ Eventually...
 
 **Load Images From Folder(s):**
 - Use `every_n` with `select_sort` to sample evenly across a folder, or `select_sort: random` with `limit` for a random sample
+- With `every_n` set to 5, running `skip_first` 0, 1, 2, 3 and 4 gives five separate interleaved sets that together cover the whole sorted pool
 - Connect `filenames_no_ext` to `label_input` on Image Array to label each image with its own file name
 
 ## Font Setup

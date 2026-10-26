@@ -2191,10 +2191,11 @@ class LoadImagesFromFolder:
                 "filter_type": (cls.FILTER_TYPES, {"default": "contains", "tooltip": "How filter is matched against the file name. contains, starts with, ends with: plain text match. regex: a regular expression searched anywhere in the name (an invalid pattern matches nothing)."}),
                 "filter_case_sensitive": ("BOOLEAN", {"default": False, "tooltip": "Whether the filter match is case sensitive."}),
                 "filter_include_extension": ("BOOLEAN", {"default": False, "tooltip": "If true, match the filter against the filename including its extension. If false, only the name without extension is matched."}),
-                "every_n": ("INT", {"default": 1, "min": 1, "tooltip": "Keep every Nth image from the filtered and sorted pool, starting with the first. 1 = every image, 2 = every other image, 3 = every third image, and so on."}),
-                "limit": ("INT", {"default": 0, "min": 0, "tooltip": "Max number of images to keep after every_n stepping. 0 = no limit."}),
-                "select_sort": (cls.SELECT_SORT_OPTIONS, {"default": "name ascending", "tooltip": "Order the filtered pool is sorted into BEFORE every_n/limit are applied. 'random' uses seed."}),
-                "output_sort": (cls.OUTPUT_SORT_OPTIONS, {"default": "none", "tooltip": "Order applied to the final selected images for output. 'none' preserves the order they came out of the every_n/limit step. 'random' uses seed."}),
+                "every_n": ("INT", {"default": 1, "min": 1, "tooltip": "Keep every Nth image from the filtered and sorted pool, starting at position skip_first (the first image when skip_first is 0). 1 = every image, 2 = every other image, 3 = every third image, and so on."}),
+                "skip_first": ("INT", {"default": 0, "min": 0, "tooltip": "Number of positions to skip at the start of the filtered pool, in select_sort order (counting from 0), before every_n stepping starts. The skip happens in the pool, not among the images every_n would keep. Example with every_n 5: skip_first 0 keeps positions 0, 5, 10 and so on; skip_first 3 keeps positions 3, 8, 13 and so on (positions 0, 1 and 2 are skipped)."}),
+                "limit": ("INT", {"default": 0, "min": 0, "tooltip": "Max number of images to keep after skip_first and every_n are applied. 0 = no limit."}),
+                "select_sort": (cls.SELECT_SORT_OPTIONS, {"default": "name ascending", "tooltip": "Order the filtered pool is sorted into BEFORE skip_first, every_n and limit are applied. 'random' uses seed."}),
+                "output_sort": (cls.OUTPUT_SORT_OPTIONS, {"default": "none", "tooltip": "Order applied to the final selected images for output. 'none' preserves the order they came out of the skip_first / every_n / limit steps. 'random' uses seed."}),
                 "subdirectories": ("BOOLEAN", {"default": False, "tooltip": "Whether to search subdirectories of folder."}),
                 "seed": ("INT", {"default": 0, "min": 0, "max": 0xffffffffffffffff, "control_after_generate": True, "tooltip": "Random seed. Only used when select_sort or output_sort is set to random. The same seed gives the same order."}),
             }
@@ -2221,7 +2222,9 @@ Loads images from a folder with filtering, stepping, limiting, and sorting.
 filter / filter_type / filter_case_sensitive / filter_include_extension control which
 files (already restricted to supported image extensions) are kept.
 
-select_sort orders the filtered pool BEFORE every_n stepping and limit are applied.
+select_sort orders the filtered pool BEFORE skip_first, every_n stepping and limit are applied.
+skip_first drops that many images from the start of the sorted pool (counting from 0), then
+every_n keeps every Nth image from there: every_n 5 with skip_first 3 keeps positions 3, 8, 13, ...
 output_sort re-orders the final selected images for output ('none' = selection order).
 
 subdirs gives each image's folder path relative to root, as a backslash-wrapped
@@ -2266,7 +2269,7 @@ seed drives both select_sort='random' and output_sort='random' (independently).
         return 0
 
     def load_images(self, folder, filter, filter_type, filter_case_sensitive, filter_include_extension,
-                     every_n, limit, select_sort, output_sort, subdirectories, seed):
+                     every_n, skip_first, limit, select_sort, output_sort, subdirectories, seed):
 
         root = Path(folder)
         root_for_concat = folder.rstrip("\\/")
@@ -2317,7 +2320,8 @@ seed drives both select_sort='random' and output_sort='random' (independently).
             pool.sort(key=lambda p: self._sort_key(p, select_sort, meta_cache),
                        reverse=select_sort.endswith("descending"))
 
-        stepped = pool[::every_n]
+        # skip_first counts positions in the sorted pool (from 0), then every_n steps from there
+        stepped = pool[skip_first::every_n]
         if limit > 0:
             stepped = stepped[:limit]
         selected = stepped
