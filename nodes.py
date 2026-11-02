@@ -1076,7 +1076,7 @@ class RandomSubset:
                 }),
                 "with_replacement": ("BOOLEAN", {
                     "default": False,
-                    "tooltip": "ON: the same item can be picked more than once, and num_to_pick is not capped. OFF: each item is picked at most once."
+                    "tooltip": "ON: the same item can be picked more than once, and num_to_pick is not capped. OFF: each item is picked at most once. Ignored when pick_mode is cycle."
                 }),
                 "random_order": ("BOOLEAN", {
                     "default": True,
@@ -1090,8 +1090,15 @@ class RandomSubset:
                     "default": 0,
                     "min": 0,
                     "max": 0xffffffffffffffff,
-                    "tooltip": "Random seed. The same seed and settings always give the same picks."
+                    "control_after_generate": True,
+                    "tooltip": "Random seed. The same seed and settings always give the same picks. In cycle mode, the seed selects the window: seed S starts at item (S * num_to_pick) mod item count."
                 })
+            },
+            "optional": {
+                "pick_mode": (["random", "cycle"], {
+                    "default": "random",
+                    "tooltip": "random: pick items at random using seed. cycle: pick a consecutive window of num_to_pick items, wrapping from the end back to the start. Seed 0 picks the first window, seed 1 the next, and so on, so incrementing the seed walks through every item in order. In cycle mode with_replacement is ignored and num_to_pick is capped at the number of items."
+                }),
             }
         }
     
@@ -1108,7 +1115,7 @@ class RandomSubset:
     DESCRIPTION = "Picks a random subset of the lines in input_text. Outputs the picks as a list, as one merged string, and as their positions in the input."
     
     def select_subset(self, input_text, num_to_pick, with_replacement, random_order, 
-                     string_delimiter, seed):
+                     string_delimiter, seed, pick_mode="random"):
         # Parse input into list of strings
         items = [line for line in input_text.split('\n') if line.strip()]
         
@@ -1118,13 +1125,17 @@ class RandomSubset:
         # Set random seed for reproducibility
         rng = random.Random(seed)
         
-        # Determine actual number to pick
-        actual_picks = min(num_to_pick, len(items)) if not with_replacement else num_to_pick
-        
         # Pick subset
-        if with_replacement:
-            picked_indices = [rng.randint(0, len(items) - 1) for _ in range(actual_picks)]
+        if pick_mode == "cycle":
+            # Consecutive window with wraparound; seed selects which window
+            n = len(items)
+            k = min(num_to_pick, n)
+            start = (seed * k) % n
+            picked_indices = [(start + i) % n for i in range(k)]
+        elif with_replacement:
+            picked_indices = [rng.randint(0, len(items) - 1) for _ in range(num_to_pick)]
         else:
+            actual_picks = min(num_to_pick, len(items))
             if actual_picks >= len(items):
                 picked_indices = list(range(len(items)))
             else:
