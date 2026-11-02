@@ -1088,7 +1088,7 @@ class RandomSubset:
                 }),
                 "seed": ("INT", {
                     "default": 0,
-                    "min": 0,
+                    "min": -1,
                     "max": 0xffffffffffffffff,
                     "control_after_generate": True,
                     "tooltip": "Random seed. The same seed and settings always give the same picks. In cycle mode, the seed selects the window: seed S starts at item (S * num_to_pick) mod item count."
