@@ -36,6 +36,7 @@ All nodes are in the **Image Label Tools** category.
 | [Image Array](#image-array) | Arranges images into a labeled grid and returns one combined image. |
 | [Label Image](#label-image) | Adds a text label to a single image. |
 | [Advanced Stitcher](#advanced-stitcher) | Splits images into groups and stitches each group into its own labeled grid. |
+| [Mask Bounding Boxer](#mask-bounding-boxer) | Turns a mask into a rectangle around it, with size and multiple-of rules. |
 | [Random Subset](#random-subset) | Picks a random subset of the lines in a block of text. |
 | [Load Images From Folder(s)](#load-images-from-folders) | Loads images from a folder with filtering, stepping, limiting and sorting. |
 | [DuckDuckGo img search](#duckduckgo-img-search) | Downloads images from DuckDuckGo image search. |
@@ -224,6 +225,34 @@ Its sizing, layout and label options work like the ones in [Image Array](#image-
 
 **Outputs:**
 - `stitched_groups` - List of stitched images, one per group
+
+---
+
+### Mask Bounding Boxer
+
+Replaces a mask with a rectangle drawn around it. Separate blobs in one mask share a single box, and each mask in a batch is handled on its own.
+
+**Inputs:**
+- `mask` - Mask to box
+- `image` (optional) - Only used for `image_preview`. Must be the same width and height as the mask.
+
+**Parameters:**
+- `resize` - ON: scale the box to `resize_MP`, keeping the bounding box's aspect ratio and center. The box can end up smaller than the original mask. OFF: the box just covers the mask (default).
+- `resize_MP` - Target size in megapixels (default 1.048576, which is 1024×1024)
+- `multiple_of` - Box width and height are always a multiple of this number (default 32)
+- `min_size` - ON: enlarge a box that is smaller than `min_MP` (default)
+- `min_MP` - Minimum size in megapixels (default 0.065536, which is 256×256)
+- `preserve_edge` - ON: if the original mask touches an image edge, the new box touches it too (default). The box is moved to reach one edge, and stretched if the mask touches two opposite edges.
+
+**When the rules conflict:**
+- `multiple_of` always wins. If the mask touches two opposite edges and that image dimension is not a multiple, the box keeps the edge with more mask contact.
+- The box never leaves the image. If `resize_MP` doesn't fit, the box stops at the largest size that keeps the aspect ratio.
+- `min_MP` and `preserve_edge` can change the aspect ratio when there is no other way to satisfy them.
+
+**Outputs:**
+- `mask` - The new mask, same width and height as the input
+- `mask_preview` - The new mask in gray, with the original outlined in green
+- `image_preview` - The image with the new mask outlined in green and the original in red. Without an `image`, nodes connected here are skipped.
 
 ---
 

@@ -2370,6 +2370,174 @@ seed drives both select_sort='random' and output_sort='random' (independently).
         return (images, file_paths, filenames, filenames_no_ext, subdirs, directories, filtered_count, len(file_paths))
 
 
+class MaskBoundingBoxer:
+    """
+    Replaces a mask with a rectangle built from its bounding box.
+    multiple_of always wins. After that, min size and preserve_edge can make
+    the box larger than resize_MP or the bounding box asked for.
+    """
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "mask": ("MASK", {"tooltip": "Mask to box. Separate blobs in one mask share a single box. Each mask in a batch is handled on its own."}),
+                "resize": ("BOOLEAN", {"default": False, "tooltip": "ON: scale the box to resize_MP, keeping the aspect ratio of the original bounding box and staying centered on it. This can make the box smaller than the original mask. OFF: the box just covers the original mask."}),
+                "resize_MP": ("FLOAT", {"default": 1024 * 1024 / 1e6, "min": 0.0001, "max": 268.0, "step": 0.001, "round": 0.000001, "tooltip": "Only used when resize is ON. Target box size in megapixels (width x height / 1,000,000). 1024x1024 is 1.048576."}),
+                "multiple_of": ("INT", {"default": 32, "min": 1, "max": 1024, "step": 1, "tooltip": "Box width and height are always a multiple of this number. 1 turns it off."}),
+                "min_size": ("BOOLEAN", {"default": True, "tooltip": "ON: a box smaller than min_MP is enlarged to at least min_MP."}),
+                "min_MP": ("FLOAT", {"default": 256 * 256 / 1e6, "min": 0.0001, "max": 268.0, "step": 0.001, "round": 0.000001, "tooltip": "Only used when min_size is ON. Smallest allowed box in megapixels. 256x256 is 0.065536. Also applies after resize."}),
+                "preserve_edge": ("BOOLEAN", {"default": True, "tooltip": "ON: if the original mask touches an edge of the image, the new box touches it too. The box is moved to reach one edge, and stretched if the mask touches two opposite edges."}),
+            },
+            "optional": {
+                "image": ("IMAGE", {"tooltip": "Optional image, only used for image_preview. Must be the same width and height as the mask."}),
+            }
+        }
+
+    RETURN_TYPES = ("MASK", "IMAGE", "IMAGE")
+    RETURN_NAMES = ("mask", "mask_preview", "image_preview")
+    OUTPUT_TOOLTIPS = (
+        "The new rectangular mask, same width and height as the input mask.",
+        "The new mask in gray on black, with the original mask outlined in green.",
+        "The input image with the new mask outlined in green and the original in red. Nodes connected here are skipped if no image is supplied.",
+    )
+    FUNCTION = "box_mask"
+    CATEGORY = "Image Label Tools"
+    DESCRIPTION = "Turns a mask into a rectangle around it, with optional resizing, a minimum size, and sides locked to a multiple of a number."
+
+    def _box_size(self, box_w, box_h, max_w, max_h, multiple, resize_px, min_px):
+        """Return (w, h) as multiples of multiple. resize_px / min_px are 0 when turned off."""
+        target = max(resize_px or box_w * box_h, min_px)
+        # one scale for both sides, so the aspect ratio holds even when the image is the limit
+        scale = min(math.sqrt(target / (box_w * box_h)), max_w / box_w, max_h / box_h)
+        if not resize_px and target == box_w * box_h:
+            scale = 1.0  # plain bounding box, don't shrink it to fit
+
+        def snap(size, limit):
+            n = size / multiple
+            # resize goes to the nearest multiple, otherwise round up so the mask stays covered
+            n = round(n) if resize_px else math.ceil(n - 1e-6)
+            return min(max(1, n) * multiple, limit)
+
+        w = snap(box_w * scale, max_w)
+        h = snap(box_h * scale, max_h)
+
+        # still under the minimum: add one step at a time to the side that best keeps the aspect ratio
+        aspect = box_w / box_h
+        while w * h < min_px:
+            options = []
+            if w < max_w:
+                options.append((w + multiple, h))
+            if h < max_h:
+                options.append((w, h + multiple))
+            if not options:
+                break
+            w, h = min(options, key=lambda s: abs(math.log(s[0] / s[1] / aspect)))
+        return w, h
+
+    def _place(self, start, end, size, limit, touch_start, touch_end):
+        """Center size on start..end, keep it inside the image, then move it to a touched edge."""
+        pos = max(0, min((start + end - size) // 2, limit - size))
+        if touch_start:
+            return 0
+        if touch_end:
+            return limit - size
+        return pos
+
+    def _find_box(self, binary, resize_px, multiple, min_px, preserve_edge):
+        """Return (x, y, w, h) of the new box for one [H, W] bool mask, or None if the mask is empty."""
+        ys, xs = torch.where(binary)
+        if len(xs) == 0:
+            return None
+        img_h, img_w = binary.shape
+        x0, x1 = int(xs.min()), int(xs.max()) + 1
+        y0, y1 = int(ys.min()), int(ys.max()) + 1
+        max_w = img_w // multiple * multiple
+        max_h = img_h // multiple * multiple
+
+        w, h = self._box_size(x1 - x0, y1 - y0, max_w, max_h, multiple, resize_px, min_px)
+
+        left = right = top = bottom = False
+        if preserve_edge:
+            left, right = x0 == 0, x1 == img_w
+            top, bottom = y0 == 0, y1 == img_h
+            if left and right:
+                w = max_w
+                if w < img_w:
+                    # can't reach both edges with this multiple, keep the one with more contact
+                    left = bool(binary[:, 0].sum() >= binary[:, -1].sum())
+                    print(f"Mask Bounding Boxer: width {img_w} is not a multiple of {multiple}, only the {'left' if left else 'right'} edge was kept")
+            if top and bottom:
+                h = max_h
+                if h < img_h:
+                    top = bool(binary[0].sum() >= binary[-1].sum())
+                    print(f"Mask Bounding Boxer: height {img_h} is not a multiple of {multiple}, only the {'top' if top else 'bottom'} edge was kept")
+
+        x = self._place(x0, x1, w, img_w, left, right)
+        y = self._place(y0, y1, h, img_h, top, bottom)
+        return x, y, w, h
+
+    def _outline(self, binary, thickness):
+        """Inner outline of a [H, W] bool mask. The image border counts as outside, so edges stay visible."""
+        outside = (~binary).float()[None, None]
+        outside = torch.nn.functional.pad(outside, [thickness] * 4, value=1.0)
+        near_outside = torch.nn.functional.max_pool2d(outside, thickness * 2 + 1, stride=1)[0, 0] > 0
+        return binary & near_outside
+
+    def box_mask(self, mask, resize, resize_MP, multiple_of, min_size, min_MP, preserve_edge, image=None):
+        if mask.dim() == 2:
+            mask = mask.unsqueeze(0)
+        mask = mask.cpu()
+        count, img_h, img_w = mask.shape
+
+        if min(img_h, img_w) < multiple_of:
+            raise ValueError(f"Mask Bounding Boxer: the mask is {img_w}x{img_h}, too small for a box with sides that are a multiple of {multiple_of}")
+        if image is not None and tuple(image.shape[1:3]) != (img_h, img_w):
+            raise ValueError(f"Mask Bounding Boxer: the image is {image.shape[2]}x{image.shape[1]} but the mask is {img_w}x{img_h}, they must match")
+
+        resize_px = round(resize_MP * 1e6) if resize else 0
+        min_px = round(min_MP * 1e6) if min_size else 0
+
+        old_masks = mask > 0.5 / 255  # anything that would show up in an 8-bit mask counts
+        new_masks = torch.zeros_like(old_masks)
+        for i in range(count):
+            box = self._find_box(old_masks[i], resize_px, multiple_of, min_px, preserve_edge)
+            if box is None:
+                print(f"Mask Bounding Boxer: mask {i + 1} is empty, nothing to box")
+                continue
+            x, y, w, h = box
+            new_masks[i, y:y+h, x:x+w] = True
+            print(f"Mask Bounding Boxer: mask {i + 1}/{count} | {w}x{h} at ({x}, {y}) | {w * h / 1e6:.3f} MP")
+            if w * h < min_px:
+                print(f"Mask Bounding Boxer: the image is too small to reach min_MP, used the largest box that fits")
+
+        green = torch.tensor([0.0, 1.0, 0.0])
+        red = torch.tensor([1.0, 0.0, 0.0])
+        thickness = max(2, round(min(img_h, img_w) / 400))
+
+        mask_preview = (new_masks.float() * 0.5).unsqueeze(-1).repeat(1, 1, 1, 3)
+        for i in range(count):
+            mask_preview[i][self._outline(old_masks[i], thickness)] = green
+
+        if image is None:
+            # nothing to draw on, so skip whatever is connected to this output
+            from comfy_execution.graph_utils import ExecutionBlocker
+            image_preview = ExecutionBlocker(None)
+        else:
+            # if the batch sizes differ, the last image or mask is reused
+            frames = []
+            for i in range(max(count, image.shape[0])):
+                m = min(i, count - 1)
+                frame = image[min(i, image.shape[0] - 1), :, :, :3].cpu().clone()
+                # green is drawn twice as thick so it still shows where red sits on top of it
+                frame[self._outline(new_masks[m], thickness * 2)] = green.to(frame.dtype)
+                frame[self._outline(old_masks[m], thickness)] = red.to(frame.dtype)
+                frames.append(frame)
+            image_preview = torch.stack(frames, dim=0)
+
+        return (new_masks.float(), mask_preview, image_preview)
+
+
 NODE_CLASS_MAPPINGS = {
     'ImageEqualizer': ImageEqualizer,
     'ImageArray': ImageArray,
@@ -2380,6 +2548,7 @@ NODE_CLASS_MAPPINGS = {
     'LabelImage': LabelImage,
     'AdvancedStitcher': AdvancedStitcher,
     'LoadImagesFromFolder': LoadImagesFromFolder,
+    'MaskBoundingBoxer': MaskBoundingBoxer,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
@@ -2392,4 +2561,5 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     'LabelImage': 'Label Image',
     'AdvancedStitcher': 'Advanced Stitcher',
     'LoadImagesFromFolder': 'Load Images From Folder(s)',
+    'MaskBoundingBoxer': 'Mask Bounding Boxer',
 }
