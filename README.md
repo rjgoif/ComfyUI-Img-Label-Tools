@@ -234,7 +234,7 @@ Replaces a mask with a rectangle drawn around it. Separate blobs in one mask sha
 
 **Inputs:**
 - `mask` - Mask to box
-- `image` (optional) - Only used for `image_preview`. Must be the same width and height as the mask.
+- `image` (optional) - Used for `image_preview` and `image_cropped`. Must be the same width and height as the mask.
 
 **Parameters:**
 - `resize` - ON: scale the box to `resize_MP`, keeping the bounding box's aspect ratio and center. The box can end up smaller than the original mask. OFF: the box just covers the mask (default).
@@ -252,7 +252,10 @@ Replaces a mask with a rectangle drawn around it. Separate blobs in one mask sha
 **Outputs:**
 - `mask` - The new mask, same width and height as the input
 - `mask_preview` - The new mask in gray, with the original outlined in green
-- `image_preview` - The image with the new mask outlined in green and the original in red. Without an `image`, nodes connected here are skipped.
+- `image_preview` - The image with the new mask outlined in green and the original in red
+- `image_cropped` - The image cropped to the new mask. Crops of the same size come out as one batch, otherwise as a list. An empty mask gives the full image.
+
+Without an `image`, nodes connected to `image_preview` or `image_cropped` are skipped.
 
 ---
 

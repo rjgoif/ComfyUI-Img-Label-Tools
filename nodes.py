@@ -2390,17 +2390,19 @@ class MaskBoundingBoxer:
                 "preserve_edge": ("BOOLEAN", {"default": True, "tooltip": "ON: if the original mask touches an edge of the image, the new box touches it too. The box is moved to reach one edge, and stretched if the mask touches two opposite edges."}),
             },
             "optional": {
-                "image": ("IMAGE", {"tooltip": "Optional image, only used for image_preview. Must be the same width and height as the mask."}),
+                "image": ("IMAGE", {"tooltip": "Optional image, used for image_preview and image_cropped. Must be the same width and height as the mask."}),
             }
         }
 
-    RETURN_TYPES = ("MASK", "IMAGE", "IMAGE")
-    RETURN_NAMES = ("mask", "mask_preview", "image_preview")
+    RETURN_TYPES = ("MASK", "IMAGE", "IMAGE", "IMAGE")
+    RETURN_NAMES = ("mask", "mask_preview", "image_preview", "image_cropped")
     OUTPUT_TOOLTIPS = (
         "The new rectangular mask, same width and height as the input mask.",
         "The new mask in gray on black, with the original mask outlined in green.",
         "The input image with the new mask outlined in green and the original in red. Nodes connected here are skipped if no image is supplied.",
+        "The input image cropped to the new mask. One batch if every crop is the same size, otherwise a list. An empty mask gives the full image. Nodes connected here are skipped if no image is supplied.",
     )
+    OUTPUT_IS_LIST = (False, False, False, True)
     FUNCTION = "box_mask"
     CATEGORY = "Image Label Tools"
     DESCRIPTION = "Turns a mask into a rectangle around it, with optional resizing, a minimum size, and sides locked to a multiple of a number."
@@ -2479,10 +2481,17 @@ class MaskBoundingBoxer:
 
     def _outline(self, binary, thickness):
         """Inner outline of a [H, W] bool mask. The image border counts as outside, so edges stay visible."""
-        outside = (~binary).float()[None, None]
-        outside = torch.nn.functional.pad(outside, [thickness] * 4, value=1.0)
-        near_outside = torch.nn.functional.max_pool2d(outside, thickness * 2 + 1, stride=1)[0, 0] > 0
-        return binary & near_outside
+        inner = torch.nn.functional.pad(binary, [thickness] * 4, value=False)
+        # shrink the mask by thickness: AND it with shifted copies of itself, doubling the reach each pass
+        window = thickness * 2 + 1
+        for axis in (0, 1):
+            reach = 1
+            while reach < window:
+                step = min(reach, window - reach)
+                length = inner.shape[axis] - step
+                inner = inner.narrow(axis, 0, length) & inner.narrow(axis, step, length)
+                reach += step
+        return binary & ~inner
 
     def box_mask(self, mask, resize, resize_MP, multiple_of, min_size, min_MP, preserve_edge, image=None):
         if mask.dim() == 2:
@@ -2500,8 +2509,10 @@ class MaskBoundingBoxer:
 
         old_masks = mask > 0.5 / 255  # anything that would show up in an 8-bit mask counts
         new_masks = torch.zeros_like(old_masks)
+        boxes = []
         for i in range(count):
             box = self._find_box(old_masks[i], resize_px, multiple_of, min_px, preserve_edge)
+            boxes.append(box or (0, 0, img_w, img_h))  # empty mask: image_cropped is the full image
             if box is None:
                 print(f"Mask Bounding Boxer: mask {i + 1} is empty, nothing to box")
                 continue
@@ -2515,27 +2526,37 @@ class MaskBoundingBoxer:
         red = torch.tensor([1.0, 0.0, 0.0])
         thickness = max(2, round(min(img_h, img_w) / 400))
 
+        old_outlines = [self._outline(m, thickness) for m in old_masks]
+
         mask_preview = (new_masks.float() * 0.5).unsqueeze(-1).repeat(1, 1, 1, 3)
         for i in range(count):
-            mask_preview[i][self._outline(old_masks[i], thickness)] = green
+            mask_preview[i][old_outlines[i]] = green
 
         if image is None:
-            # nothing to draw on, so skip whatever is connected to this output
+            # nothing to draw on or crop, so skip whatever is connected to these outputs
             from comfy_execution.graph_utils import ExecutionBlocker
             image_preview = ExecutionBlocker(None)
+            image_cropped = ExecutionBlocker(None)
         else:
+            # green is drawn twice as thick so it still shows where red sits on top of it
+            new_outlines = [self._outline(m, thickness * 2) for m in new_masks]
             # if the batch sizes differ, the last image or mask is reused
             frames = []
+            image_cropped = []
             for i in range(max(count, image.shape[0])):
                 m = min(i, count - 1)
-                frame = image[min(i, image.shape[0] - 1), :, :, :3].cpu().clone()
-                # green is drawn twice as thick so it still shows where red sits on top of it
-                frame[self._outline(new_masks[m], thickness * 2)] = green.to(frame.dtype)
-                frame[self._outline(old_masks[m], thickness)] = red.to(frame.dtype)
+                source = image[min(i, image.shape[0] - 1)].cpu()
+                x, y, w, h = boxes[m]
+                image_cropped.append(source[y:y+h, x:x+w].clone().unsqueeze(0))
+                frame = source[:, :, :3].clone()
+                frame[new_outlines[m]] = green.to(frame.dtype)
+                frame[old_outlines[m]] = red.to(frame.dtype)
                 frames.append(frame)
             image_preview = torch.stack(frames, dim=0)
+            if len({crop.shape for crop in image_cropped}) == 1:
+                image_cropped = [torch.cat(image_cropped, dim=0)]
 
-        return (new_masks.float(), mask_preview, image_preview)
+        return (new_masks.float(), mask_preview, image_preview, image_cropped)
 
 
 NODE_CLASS_MAPPINGS = {
